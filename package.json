@@ -1,0 +1,21 @@
+{
+  "name": "transphoto-kharkiv-liquid-glass",
+  "version": "2.4.0",
+  "description": "Liquid Glass UI redesign for the Kharkiv city page on TransPhoto.org — 25 languages, Light/Dark themes, mobile-first layout, custom SVG transit emblems, and a 65 KB MySQL TEXT lossless build pipeline.",
+  "private": false,
+  "scripts": {
+    "build": "node scripts/build.js"
+  },
+  "keywords": [
+    "transphoto",
+    "kharkiv",
+    "liquid-glass",
+    "ui-redesign",
+    "userscript",
+    "responsive-design",
+    "vanilla-js",
+    "css3"
+  ],
+  "author": "bltmf",
+  "license": "MIT"
+}

@@ -1,0 +1,223 @@
+<script>
+$(function() {
+    // 1. Стили (добавлен красивый скролл для окна с мульти-фото)
+    var css = '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />' +
+              '<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />' +
+              '<style>' +
+              '#custom-map-block { display: block !important; clear: both !important; float: none !important; width: 762px; transition: width 0.4s ease-in-out; margin-bottom: 15px; margin-top: 1px !important; box-sizing: border-box; } ' +
+              '#custom-map-block.expanded { width: 100%; } ' +
+              '.map-toggle-arrow { float: right; transition: transform 0.4s ease; padding: 0 5px; color: #0055aa; user-select: none; font-size: 14px; margin-top: 2px; } ' +
+              '#custom-map-block.expanded .map-toggle-arrow { transform: rotate(180deg); } ' +
+              '#map_canvas_wrapper { display: none; margin-top: 15px; padding-top: 15px; border-top: 1px solid #ddd; } ' +
+              '#map_canvas { width: 100%; height: 500px; background: #e5e3df; z-index: 1; } ' +
+              '.leaflet-marker-icon.multimark { background: url("https://transphoto.org/img/m/multimark.png") no-repeat center center !important; font-family: "PT Sans Narrow", Arial, sans-serif; font-size: 18px; color: #fff; font-weight: bold; padding-top: 11px; text-align: center; box-sizing: border-box; border: none !important; cursor: pointer; } ' +
+              '.photo-popup { max-height: 350px; overflow-y: auto; padding-right: 5px; } ' +
+              '.photo-popup::-webkit-scrollbar { width: 6px; } ' +
+              '.photo-popup::-webkit-scrollbar-thumb { background: #bbb; border-radius: 3px; } ' +
+              '.photo-popup table { border-collapse: collapse; font-family: Arial, sans-serif; font-size: 12px; text-align: center; width: 100%; } ' +
+              '.photo-popup img { max-width: 100%; height: auto; border-radius: 4px; margin-bottom: 5px; }' +
+              '</style>';
+    $('head').append(css);
+
+    // 2. HTML блока
+    var blockHtml = '<div style="clear:both;"></div>' + 
+                    '<div class="p20i" id="custom-map-block">' +
+                    '<h4 style="margin:0; cursor:pointer; user-select: none;" class="map-toggle-trigger">Поиск фотографий на карте <span class="map-toggle-arrow">▼</span></h4>' +
+                    '<div style="font-size: 13px; margin-top: 5px; cursor:pointer; user-select: none;" class="map-toggle-trigger">Только для фотографий с указанной геометкой!</div>' +
+                    '<div id="map_canvas_wrapper"><div id="map_canvas"></div></div>' +
+                    '</div>' + 
+                    '<div style="clear:both;"></div>';
+
+    var targetForm = $('form[name="rform"]');
+    if (targetForm.length > 0) {
+        targetForm.closest('.p20i').after(blockHtml);
+    }
+
+    // 3. Загружаем скрипты
+    $.getScript("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", function() {
+        $.getScript("https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js", function() {
+            initCustomMap();
+        });
+    });
+
+    var isMapLoaded = false;
+    var myMap;
+    var markersGroup;
+    var loadedPids = new Set();
+
+    // 4. Логика анимации
+    $(document).off('click', '.map-toggle-trigger').on('click', '.map-toggle-trigger', function(e) {
+        var block = $('#custom-map-block');
+        var wrapper = $('#map_canvas_wrapper');
+        
+        if (wrapper.is(':animated')) return;
+
+        if (block.hasClass('expanded')) {
+            wrapper.slideUp(300, function() { block.removeClass('expanded'); });
+        } else {
+            block.addClass('expanded');
+            setTimeout(function() {
+                wrapper.slideDown(400, function() {
+                    if (myMap) myMap.invalidateSize();
+                    if (!isMapLoaded) {
+                        loadMarkers();
+                        isMapLoaded = true;
+                    }
+                });
+            }, 400);
+        }
+    });
+
+    // 5. Карта
+    function initCustomMap() {
+        myMap = L.map('map_canvas').setView([49.993, 36.23], 12);
+        // Задаем maxZoom, чтобы карта четко знала, когда нужно выводить окно
+        L.tileLayer('https://{s}.tile.osm.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 18 }).addTo(myMap);
+        
+        markersGroup = L.markerClusterGroup({
+            spiderfyOnMaxZoom: false, // ОТКЛЮЧАЕМ РАСКРЫТИЕ СПИРАЛЬЮ!
+            iconCreateFunction: function(cluster) {
+                return new L.DivIcon({ 
+                    html: cluster.getChildCount(),
+                    className: 'multimark',
+                    iconSize: [50, 50],
+                    iconAnchor: [25, 25]
+                });
+            }
+        });
+
+        // 5.1 НОВОЕ: Обрабатываем клик по мультиметке (кластеру)
+        markersGroup.on('clusterclick', function(a) {
+            var cluster = a.layer;
+            var bottomZoom = myMap.getMaxZoom() || 18;
+            var boundsZoom = myMap.getBoundsZoom(cluster.getBounds());
+
+            // Проверяем: мы на максимальном зуме ИЛИ все точки в одних координатах
+            if (myMap.getZoom() >= bottomZoom || boundsZoom === myMap.getZoom()) {
+                var children = cluster.getAllChildMarkers();
+                
+                // Собираем все PID'ы из кластера в одну длинную ссылку
+                var pidsQuery = children.map(function(m) { return 'pids%5B%5D=' + m.pid; }).join('&');
+
+                // Создаем широкое окно для нескольких фото
+                var popup = L.popup({ maxWidth: 350, minWidth: 200 })
+                    .setLatLng(cluster.getLatLng())
+                    .setContent('<div class="photo-popup" style="text-align: center; padding: 15px;">Загрузка фото (' + children.length + ' шт.)...</div>')
+                    .openOn(myMap);
+
+                // Запрашиваем разом все фото из мультиметки
+                fetch('https://transphoto.org/api.php?action=get-map-photos&' + pidsQuery)
+                    .then(function(r) { return r.text(); })
+                    .then(function(htmlContent) {
+                        popup.setContent('<div class="photo-popup"><table>' + htmlContent + '</table></div>');
+                        popup.update();
+                    })
+                    .catch(function(err) { 
+                        popup.setContent('<div class="photo-popup" style="text-align: center;">Ошибка загрузки</div>'); 
+                    });
+            }
+        });
+
+        myMap.on('moveend', function() {
+            if ($('#custom-map-block').hasClass('expanded')) {
+                loadMarkers();
+            }
+        });
+    }
+
+    // 6. Загрузка точек
+    function loadMarkers() {
+        if (!myMap) return;
+        var bounds = myMap.getBounds();
+        var apiUrl = 'https://transphoto.org/api.php?action=get-photos-around&pid=830423&n=' + bounds.getNorth() + '&s=' + bounds.getSouth() + '&e=' + bounds.getEast() + '&w=' + bounds.getWest();
+
+        fetch(apiUrl)
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                data.forEach(function(point) {
+                    if (loadedPids.has(point.pid)) return;
+                    loadedPids.add(point.pid);
+
+                    var iconName = point.dir ? point.dir : 'center';
+                    var customIcon = L.icon({
+                        iconUrl: 'https://transphoto.org/img/m/' + iconName + '.png',
+                        iconSize: [50, 50], iconAnchor: [25, 25]
+                    });
+
+                    var marker = L.marker([parseFloat(point.lat), parseFloat(point.lng)], {icon: customIcon});
+                    
+                    // НОВОЕ: Сохраняем PID прямо внутрь маркера (чтобы кластер мог его оттуда забрать)
+                    marker.pid = point.pid; 
+                    
+                    marker.bindPopup('<div class="photo-popup" style="text-align:center;">Загрузка фото...</div>');
+
+                    // Логика клика по ОДИНОЧНОЙ метке осталась прежней
+                    marker.on('click', function(e) {
+                        var popup = e.target.getPopup();
+                        if (!popup.isLoaded) {
+                            fetch('https://transphoto.org/api.php?action=get-map-photos&pids%5B%5D=' + point.pid)
+                                .then(function(r) { return r.text(); })
+                                .then(function(htmlContent) {
+                                    popup.setContent('<div class="photo-popup"><table>' + htmlContent + '</table></div>');
+                                    popup.update();
+                                    popup.isLoaded = true;
+                                });
+                        }
+                    });
+                    markersGroup.addLayer(marker);
+                });
+                myMap.addLayer(markersGroup);
+            })
+            .catch(function(err) { console.error('Ошибка загрузки меток:', err); });
+    }
+});
+</script>
+
+<script>
+$(function(){
+(function(){
+  var lang=((document.documentElement.lang||'ru').toLowerCase().split('-')[0]);
+  if(lang==='zh')lang='cn';
+  var isDark=$('link[href*="dark.css"]').length>0||$('a[href*="dark=0"]').length>0;
+  var B={ru:'Альтернативный дизайн',uk:'Альтернативний дизайн',en:'Alternative design',be:'Альтэрнатыўны дызайн',bg:'Алтернативен дизайн',kk:'Балама дизайн',pl:'Alternatywny wygląd',cs:'Alternativní vzhled',sk:'Alternatívny vzhľad',de:'Alternatives Design',fr:'Design alternatif',ro:'Design alternativ',et:'Alternatiivne disain',lt:'Alternatyvus dizainas',lv:'Alternatīvs dizains',hr:'Alternativni dizajn',hu:'Alternatív téma',ka:'ალტერნატიული დიზაინი',fi:'Vaihtoehtoinen tyyli',cn:'备选外观',es:'Diseño alternativo',tr:'Alternatif tasarım',az:'Alternativ dizayn',ca:'Disseny alternatiu',me:'Alternativni dizajn'};
+  if(localStorage.getItem('use_modern_design')!=='1'){
+    var $r=$('a[href*="/lk/ticket.php?action=add"]').closest('div');
+    var st=isDark
+      ?'display:inline-flex;align-items:center;color:#6ee7b7;font-weight:700;background:rgba(6,78,59,.68);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);padding:7px 18px;border-radius:30px;border:none;text-decoration:none;font-size:13px;white-space:nowrap;box-shadow:0 4px 18px rgba(16,185,129,.25),inset 0 1px 0 rgba(255,255,255,.18);transition:all .25s cubic-bezier(.16,1,.3,1);vertical-align:middle;'
+      :'display:inline-flex;align-items:center;color:#047857;font-weight:700;background:rgba(209,250,229,.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);padding:7px 18px;border-radius:30px;border:none;text-decoration:none;font-size:13px;white-space:nowrap;box-shadow:0 4px 16px rgba(16,185,129,.2),inset 0 1px 0 #fff;transition:all .25s cubic-bezier(.16,1,.3,1);vertical-align:middle;';
+    var lnk='<a href="#" id="enable-modern-design" style="'+st+'">'+(B[lang]||B.en)+'</a>';
+    if($r.length)$r.css('position','relative').prepend('<div style="position:absolute;right:0;bottom:100%;margin-bottom:8px;white-space:nowrap;">'+lnk+'</div>');
+    else $('h1').first().before('<div style="margin-bottom:8px;text-align:right;">'+lnk+'</div>');
+    $('#enable-modern-design').hover(
+      function(){$(this).css({transform:'translateY(-2px) scale(1.02)',boxShadow:'0 8px 24px rgba(16,185,129,.38)'});},
+      function(){$(this).css({transform:'translateY(0) scale(1)',boxShadow:'0 4px 16px rgba(16,185,129,.22)'});}
+    ).on('click',function(e){e.preventDefault();localStorage.setItem('use_modern_design','1');location.reload();});
+    return;
+  }
+  var CK='at_lg_cache_687',ran=false;
+  function run(code){if(ran||!code)return;ran=true;try{(new Function(code))();}catch(e){console.error('AT-LG:',e);}}
+  function load(onOk,onErr){
+    $.ajax({url:'/page/687/',dataType:'text',cache:false,success:function(html){
+      var doc=new DOMParser().parseFromString(html,'text/html');
+      var el=doc.getElementById('at-lg-bundle');
+      var code=el?el.textContent.trim():'';
+      if(code){
+        try{localStorage.setItem(CK,JSON.stringify({ts:Date.now(),code:code}));}catch(e){}
+        if(onOk)onOk(code);
+      }else if(onErr)onErr();
+    },error:function(){if(onErr)onErr();}});
+  }
+  var cached=null;
+  try{cached=JSON.parse(localStorage.getItem(CK)||'null');}catch(e){}
+  var isEd=$('.tools a').length>0;
+  if(isEd){
+    load(run,function(){if(cached&&cached.code)run(cached.code);});
+  }else if(cached&&cached.code){
+    run(cached.code);
+    if(Date.now()-(cached.ts||0)>600000)setTimeout(function(){load();},1500);
+  }else{
+    load(run);
+  }
+})();
+});
+</script>
